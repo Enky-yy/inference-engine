@@ -1,0 +1,42 @@
+{
+  "model": "Qwen3-0.6B",
+  "implementation": "huggingface",
+  "device": "cuda",
+  "dtype": "bfloat16",
+  "attn": "sdpa",
+  "prompt_tokens": 512,
+  "new_tokens": 128,
+  "load_s": 1.0273472190019675,
+  "median": {
+    "ttft_s": 0.5243654000223614,
+    "prefill_tps": 976.4183525041238,
+    "decode_tps": 10.479838808373538,
+    "peak_vram_gib": 1.389601230621338
+  },
+  "best": {
+    "ttft_s": 0.5238673389831092,
+    "prefill_tps": 977.3466713803056,
+    "decode_tps": 10.482128274794208,
+    "peak_vram_gib": 1.389601230621338
+  },
+  "runs": [
+    {
+      "ttft_s": 0.5238673389831092,
+      "prefill_tps": 977.3466713803056,
+      "decode_tps": 10.482128274794208,
+      "peak_vram_gib": 1.389601230621338
+    },
+    {
+      "ttft_s": 0.5245122300111689,
+      "prefill_tps": 976.1450176082598,
+      "decode_tps": 10.478214440087458,
+      "peak_vram_gib": 1.389601230621338
+    },
+    {
+      "ttft_s": 0.5243654000223614,
+      "prefill_tps": 976.4183525041238,
+      "decode_tps": 10.479838808373538,
+      "peak_vram_gib": 1.389601230621338
+    }
+  ]
+}
