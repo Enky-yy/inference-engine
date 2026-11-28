@@ -44,16 +44,20 @@ decode ceiling         = measured_bandwidth / 1.19 GB
 
 | | spec | measured |
 |---|---|---|
-| memory bandwidth | ~192 GB/s | **15.2 GB/s** |
-| bf16 compute | ~25 TFLOPS | **5.1 TFLOPS** |
-| decode ceiling (0.6 B) | 161 tok/s | **12.7 tok/s** |
+| memory bandwidth | ~192 GB/s | **157 GB/s** |
+| bf16 compute | ~25 TFLOPS | **19.6 TFLOPS** |
+| decode ceiling (0.6 B) | 161 tok/s | **132 tok/s** |
 
-The GPU's memory clock is pinned at 810 MHz (max 7001), i.e. the laptop's
-power delivery is limiting it — see `bench/results/hardware.json`. The lesson
-survives the hardware: **decode speed is set by bytes-read-per-token divided by
-whatever bandwidth you actually have.** On a healthy 3050 that is 161 tok/s; on
-this one it is 12.7. The optimizations in later stages (fewer bytes via
-quantization, more tokens per byte-read via batching) work either way.
+Laptop GPUs power-throttle aggressively — on this same machine the memory clock
+was pinned at 810 MHz (15 GB/s) until the thermal profile was fixed in BIOS,
+after which it hit 7001 MHz (157 GB/s). **Always measure before you conclude
+anything.** See `bench/results/hardware.json`.
+
+The lesson survives either way: **decode speed is set by bytes-read-per-token
+divided by whatever bandwidth you actually have.** On a healthy 3050 that's 161
+tok/s; throttled it was 13. The optimizations in later stages (fewer bytes via
+quantization, more tokens per byte-read via batching) work either way — and are
+*more* valuable when bandwidth is scarce.
 
 No kernel, no compiler flag, and no amount of `torch.compile` can beat the
 measured ceiling while the weights are bf16 and read once per token. **The only
