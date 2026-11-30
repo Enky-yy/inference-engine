@@ -42,20 +42,21 @@ decode ceiling         = measured_bandwidth / 1.19 GB
 **Measure the bandwidth, never trust the spec sheet.** On this machine
 (`python scripts/bench_hardware.py`):
 
-| | spec | measured |
-|---|---|---|
-| memory bandwidth | ~192 GB/s | **157 GB/s** |
-| bf16 compute | ~25 TFLOPS | **19.6 TFLOPS** |
-| decode ceiling (0.6 B) | 161 tok/s | **132 tok/s** |
+| | spec | measured (now) | measured (best seen) |
+|---|---|---|---|
+| memory bandwidth | ~192 GB/s | **15.2 GB/s** | 157 GB/s |
+| bf16 compute | ~25 TFLOPS | **4.9 TFLOPS** | 19.6 TFLOPS |
+| decode ceiling (0.6 B) | 161 tok/s | **12.7 tok/s** | 132 tok/s |
 
-Laptop GPUs power-throttle aggressively — on this same machine the memory clock
-was pinned at 810 MHz (15 GB/s) until the thermal profile was fixed in BIOS,
-after which it hit 7001 MHz (157 GB/s). **Always measure before you conclude
-anything.** See `bench/results/hardware.json`.
+Laptop GPUs power-throttle, and this one is currently pinned at 810 MHz memory
+clock (max 7001) — the EC is limiting power. The 157 GB/s row is what the same
+GPU did briefly, right after the thermal profile was changed, before it settled
+back. **Always measure immediately before you conclude anything**, and re-run
+`bench_hardware.py` after any hardware change. See `bench/results/hardware.json`.
 
 The lesson survives either way: **decode speed is set by bytes-read-per-token
-divided by whatever bandwidth you actually have.** On a healthy 3050 that's 161
-tok/s; throttled it was 13. The optimizations in later stages (fewer bytes via
+divided by whatever bandwidth you actually have.** Throttled, the ceiling is 13
+tok/s; healthy, 132. The optimizations in later stages (fewer bytes via
 quantization, more tokens per byte-read via batching) work either way — and are
 *more* valuable when bandwidth is scarce.
 

@@ -21,18 +21,19 @@ is `bandwidth / weight_bytes` (161 tok/s for Qwen3-0.6B in bf16 on this GPU).
 
 | stage | decode tok/s | TTFT (512 tok) | peak VRAM | notes |
 |---|---|---|---|---|
-| 0 — HF baseline | **62.8** | 99 ms | 1.39 GiB | reference oracle; 48% of the *measured* 132 tok/s ceiling |
+| 0 — HF baseline | **10.5** | 524 ms | 1.39 GiB | reference oracle; 83% of the measured 12.7 tok/s ceiling |
 | 2 — naive forward | **1.2** | 805 ms | 1.42 GiB | no cache; prefill 636 tok/s; 8.7× slower decode than HF |
 | 3 — KV cache | _tbd_ | _tbd_ | _tbd_ | |
 | 6 — batching | _tbd_ | _tbd_ | _tbd_ | aggregate tok/s |
 | 8 — int4 | _tbd_ | _tbd_ | _tbd_ | quality delta too |
 | 9 — compile/graphs | _tbd_ | _tbd_ | _tbd_ | |
 
-**Hardware note (this machine):** measured bandwidth is 157 GB/s vs ~192 GB/s
-spec after fixing the laptop thermal profile in BIOS (GPU memory clock now hits
-7001 MHz instead of being pinned at 810 MHz). Before the fix the ceiling was 13
-tok/s; now it's 132. Re-run `bench_hardware.py` to get the true number before
-trusting any conclusion.
+**Hardware note (this machine):** the GPU is currently power-throttled —
+memory clock pinned at 810 MHz (max 7001), giving 15.2 GB/s instead of the
+~157 GB/s it briefly reached after the thermal profile was changed. Every
+number above is on the throttled machine. Re-run `bench_hardware.py` before
+trusting any conclusion; the shape of the results does not change, only the
+absolute values.
 
 ## Commands
 

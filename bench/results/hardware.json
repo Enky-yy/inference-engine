@@ -1,9 +1,9 @@
 {
   "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
   "vram_gib": 5.68853759765625,
-  "copy_gbs": 157.04013530344358,
-  "read_gbs": 163.15018328670848,
-  "bf16_tflops": 19.562061694287685,
-  "gemv_us": 29.045881999991252,
-  "decode_ceiling_tps_0p6b": 131.74507995255334
+  "copy_gbs": 15.1954951315476,
+  "read_gbs": 16.090912661897615,
+  "bf16_tflops": 4.912237883444631,
+  "gemv_us": 271.28090599990173,
+  "decode_ceiling_tps_0p6b": 12.747898600291611
 }
