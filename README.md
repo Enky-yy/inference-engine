@@ -33,7 +33,7 @@ design.
 |---|---|---|
 | 0 | mental model + HF baseline | ✅ |
 | 1 | config, checkpoint loader, tokenizer | ✅ |
-| 2 | naive forward pass from scratch | ⬜ |
+| 2 | naive forward pass from scratch | ✅ |
 | 3 | KV cache | ⬜ |
 | 4 | sampling | ⬜ |
 | 5 | generation loop + streaming CLI | ⬜ |
@@ -46,10 +46,12 @@ design.
 
 ```
 docs/     the teaching half — one file per stage
-engine/   config.py loader.py tokenizer.py  (stages 0–1)
-          ops.py model.py cache.py sampler.py generate.py
+engine/   config.py loader.py tokenizer.py
+          ops.py model.py  (stage 2)
+          cache.py sampler.py generate.py
           batching.py scheduler.py paged_cache.py quant.py server.py
-scripts/  download_model.py inspect.py bench_hf.py
-tests/    correctness invariants, golden logits
+scripts/  download_model.py inspect_model.py bench_hardware.py
+          bench_hf.py bench_ours.py compare_logits.py
+tests/    correctness invariants, per-op and end-to-end validation
 bench/    result JSON/CSV from every stage
 ```

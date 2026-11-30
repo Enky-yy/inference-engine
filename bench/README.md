@@ -22,7 +22,7 @@ is `bandwidth / weight_bytes` (161 tok/s for Qwen3-0.6B in bf16 on this GPU).
 | stage | decode tok/s | TTFT (512 tok) | peak VRAM | notes |
 |---|---|---|---|---|
 | 0 — HF baseline | **62.8** | 99 ms | 1.39 GiB | reference oracle; 48% of the *measured* 132 tok/s ceiling |
-| 2 — naive forward | — | — | — | no cache, O(n²) decode |
+| 2 — naive forward | **1.2** | 805 ms | 1.42 GiB | no cache; prefill 636 tok/s; 8.7× slower decode than HF |
 | 3 — KV cache | _tbd_ | _tbd_ | _tbd_ | |
 | 6 — batching | _tbd_ | _tbd_ | _tbd_ | aggregate tok/s |
 | 8 — int4 | _tbd_ | _tbd_ | _tbd_ | quality delta too |
