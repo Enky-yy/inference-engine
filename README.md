@@ -14,7 +14,9 @@ python scripts/bench_hardware.py                 # what this GPU can really do
 python scripts/inspect_model.py models/Qwen3-0.6B # architecture + roofline math
 python scripts/bench_hf.py models/Qwen3-0.6B     # the scoreboard we must beat
 python scripts/sample_demo.py models/Qwen3-0.6B  # top-k / top-p on real logits
-pytest                                           # full test suite (89 tests)
+python scripts/generate.py models/Qwen3-0.6B "The capital of France is" --seed 0
+python scripts/bench_generate.py models/Qwen3-0.6B # TTFT + decode tok/s
+pytest                                           # full test suite (108 tests)
 ```
 
 ## Why this exists
@@ -37,7 +39,7 @@ design.
 | 2 | naive forward pass from scratch | ✅ |
 | 3 | KV cache | ✅ |
 | 4 | sampling | ✅ |
-| 5 | generation loop + streaming CLI | ⬜ |
+| 5 | generation loop + streaming CLI | ✅ |
 | 6 | static → continuous batching | ⬜ |
 | 7 | paged KV cache | ⬜ |
 | 8 | int8/int4 quantization | ⬜ |
@@ -50,10 +52,11 @@ docs/     the teaching half — one file per stage
 engine/   config.py loader.py tokenizer.py
           ops.py model.py cache.py  (stages 2–3)
           sampler.py  (stage 4)
-          generate.py
+          generate.py  (stage 5)
           batching.py scheduler.py paged_cache.py quant.py server.py
 scripts/  download_model.py inspect_model.py bench_hardware.py
-          bench_hf.py bench_ours.py compare_logits.py sample_demo.py
+          bench_hf.py bench_ours.py bench_generate.py
+          compare_logits.py sample_demo.py generate.py
 tests/    correctness invariants, per-op and end-to-end validation
 bench/    result JSON/CSV from every stage
 ```
