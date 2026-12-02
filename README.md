@@ -13,7 +13,7 @@ python scripts/download_model.py                 # ~1.2 GB into models/Qwen3-0.6
 python scripts/bench_hardware.py                 # what this GPU can really do
 python scripts/inspect_model.py models/Qwen3-0.6B # architecture + roofline math
 python scripts/bench_hf.py models/Qwen3-0.6B     # the scoreboard we must beat
-pytest                                           # config + loader invariants
+pytest                                           # full test suite (56 tests)
 ```
 
 ## Why this exists
@@ -34,7 +34,7 @@ design.
 | 0 | mental model + HF baseline | ✅ |
 | 1 | config, checkpoint loader, tokenizer | ✅ |
 | 2 | naive forward pass from scratch | ✅ |
-| 3 | KV cache | ⬜ |
+| 3 | KV cache | ✅ |
 | 4 | sampling | ⬜ |
 | 5 | generation loop + streaming CLI | ⬜ |
 | 6 | static → continuous batching | ⬜ |
@@ -47,8 +47,8 @@ design.
 ```
 docs/     the teaching half — one file per stage
 engine/   config.py loader.py tokenizer.py
-          ops.py model.py  (stage 2)
-          cache.py sampler.py generate.py
+          ops.py model.py cache.py  (stages 2–3)
+          sampler.py generate.py
           batching.py scheduler.py paged_cache.py quant.py server.py
 scripts/  download_model.py inspect_model.py bench_hardware.py
           bench_hf.py bench_ours.py compare_logits.py

@@ -125,23 +125,26 @@ of a *correct* implementation. A bug looks like a step change — 0.0, 0.0, then
 
 ```
                  ours (no cache)     HF (KV cache)
-prefill              636 tok/s          978 tok/s
-decode               1.2 tok/s          10.5 tok/s
-peak VRAM            1.42 GiB           1.39 GiB
+prefill             5112 tok/s         7264 tok/s
+decode               9.3 tok/s           80.0 tok/s
+peak VRAM            1.42 GiB            1.38 GiB
 ```
+
+(Numbers move with the laptop's clock; these are from a healthy 7001 MHz /
+~157 GB/s run. See `bench/README.md`.)
 
 Two separate gaps:
 
-**Prefill, 1.5×.** HF dispatches to PyTorch's fused SDPA kernel; we materialize
-the `[B,H,T,T]` score matrix and softmax it ourselves. On a bandwidth-starved
-GPU (this laptop is pinned at 15 GB/s) writing and re-reading hundreds of MiB
-of scores costs real time. Stage 9 fuses this.
+**Prefill, 1.4×.** HF dispatches to PyTorch's fused SDPA kernel; we materialize
+the `[B,H,T,T]` score matrix and softmax it ourselves. Writing and re-reading
+hundreds of MiB of scores costs real time on any memory-limited GPU. Stage 9
+fuses this.
 
-**Decode, 8.7×.** This is the one that matters. We perform a full 512-token
+**Decode, 8.6×.** This is the one that matters. We perform a full 512-token
 prefill for *every single token*, because there is no cache. HF processes one
 token per step and reads only the new K/V.
 
-Per-step latency is flat at ~800 ms in our benchmark (1.02× from first to last)
+Per-step latency is flat at ~100 ms in our benchmark (1.12× from first to last)
 purely because 16 extra tokens are noise next to 512. Push to a few thousand
 tokens and it starts climbing linearly — and total work climbs quadratically:
 

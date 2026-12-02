@@ -1,12 +1,14 @@
 """The transformer forward pass, assembled from our own ops.
 
-Stage 2 deliberately has **no KV cache**.  Every call recomputes the whole
-sequence, so generating token n costs O(n) attention work and O(n) recompute:
-total O(n^2).  That is the baseline stage 3 destroys.
+Stage 2 established correctness with a plain full forward.  Stage 3 adds an
+optional, preallocated KV cache: with `cache=None` every call recomputes the
+whole sequence (the O(n^2) baseline), with a cache every call processes only
+the new tokens and reads the history out of `KVCache`.
 
-Everything here is validated against HuggingFace logits
-(`tests/test_forward.py`), which is why the code stays boring and literal --
-explicit layer loop, explicit reshapes, no clever fusion.
+Prefill and decode run the *same* code path -- only `T` and the cache offset
+differ.  Everything here is validated against HuggingFace logits
+(`tests/test_forward.py`, `tests/test_decode.py`), which is why the code stays
+boring and literal: explicit layer loop, explicit reshapes, no clever fusion.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
+from .cache import KVCache
 from .loader import LayerWeights, ModelWeights
 from .ops import apply_rope, causal_mask, gqa_attention, rms_norm, rope_cos_sin, swiglu
 
@@ -45,9 +48,14 @@ class Model:
         self,
         input_ids: torch.Tensor,
         position_ids: torch.Tensor | None = None,
+        cache: KVCache | None = None,
         hidden_states_out: list[torch.Tensor] | None = None,
     ) -> torch.Tensor:
         """input_ids: [B, T] int64 -> logits [B, T, vocab].
+
+        `cache`, when given, is appended to and then advanced by T.  On the
+        first call (prefill) it is empty; every later call passes the single
+        new token and pays for one token, not the whole prefix.
 
         `hidden_states_out`, when given, receives the residual stream after the
         embedding and after every layer.  It exists purely for debugging:
@@ -58,8 +66,14 @@ class Model:
         B, T = input_ids.shape
         device = input_ids.device
 
+        start = cache.length if cache is not None else 0
+        if cache is not None and cache.batch_size != B:
+            raise ValueError("cache batch size does not match input batch size")
+
         if position_ids is None:
-            position_ids = torch.arange(T, device=device).unsqueeze(0)  # [1, T]
+            position_ids = torch.arange(start, start + T, device=device).unsqueeze(
+                0
+            )  # [1, T]
         elif position_ids.dim() == 1:
             position_ids = position_ids.unsqueeze(0)
 
@@ -70,17 +84,23 @@ class Model:
 
         # RoPE tables are computed once per forward, not once per layer:
         # every layer rotates with the same angles.
-        cos, sin = rope_cos_sin(position_ids, cfg.head_dim, cfg.rope_theta, dtype=h.dtype)
-        mask = causal_mask(T, h.dtype, device)
+        cos, sin = rope_cos_sin(
+            position_ids, cfg.head_dim, cfg.rope_theta, dtype=h.dtype
+        )
+        mask = causal_mask(T, h.dtype, device, start=start)
 
         # 2. the layer stack
         for i, layer in enumerate(self.weights.layers):
-            h = self._attention_block(h, layer, cos, sin, mask)
+            h = self._attention_block(h, layer, cos, sin, mask, cache, i)
             h = self._mlp_block(h, layer)
             if hidden_states_out is not None:
                 hidden_states_out.append(h)
 
-        # 3. final norm + unembedding (lm_head may be the tied embedding)
+        # ---- 3. advance ONCE, after every layer has written ----------------
+        if cache is not None:
+            cache.advance(T)
+
+        # 4. final norm + unembedding (lm_head may be the tied embedding)
         h = rms_norm(h, self.weights.ln_final, cfg.rms_norm_eps)
         if hidden_states_out is not None:
             hidden_states_out.append(h)
@@ -90,9 +110,10 @@ class Model:
         self,
         input_ids: torch.Tensor,
         position_ids: torch.Tensor | None = None,
+        cache: KVCache | None = None,
         hidden_states_out: list[torch.Tensor] | None = None,
     ):
-        return self.forward(input_ids, position_ids, hidden_states_out)
+        return self.forward(input_ids, position_ids, cache, hidden_states_out)
 
     # ------------------------------------------------------------- internals
 
@@ -103,6 +124,8 @@ class Model:
         cos: torch.Tensor,
         sin: torch.Tensor,
         mask: torch.Tensor,
+        cache: KVCache | None,
+        layer_idx: int,
     ) -> torch.Tensor:
         """h = h + attn(rms_norm(h))  -- pre-norm residual."""
         cfg = self.config
@@ -112,9 +135,21 @@ class Model:
 
         # Projections.  q: Hq heads, k/v: Hkv heads -- GQA means wk/wv are
         # narrower than wq.  [B,T,H*D] -> [B,H,T,D]
-        q = F.linear(n, layer.wq).view(B, T, cfg.num_attention_heads, cfg.head_dim).transpose(1, 2)
-        k = F.linear(n, layer.wk).view(B, T, cfg.num_key_value_heads, cfg.head_dim).transpose(1, 2)
-        v = F.linear(n, layer.wv).view(B, T, cfg.num_key_value_heads, cfg.head_dim).transpose(1, 2)
+        q = (
+            F.linear(n, layer.wq)
+            .view(B, T, cfg.num_attention_heads, cfg.head_dim)
+            .transpose(1, 2)
+        )
+        k = (
+            F.linear(n, layer.wk)
+            .view(B, T, cfg.num_key_value_heads, cfg.head_dim)
+            .transpose(1, 2)
+        )
+        v = (
+            F.linear(n, layer.wv)
+            .view(B, T, cfg.num_key_value_heads, cfg.head_dim)
+            .transpose(1, 2)
+        )
 
         # Qwen3-only: per-head RMSNorm over head_dim, applied BEFORE RoPE.
         # Order matters; after-RoPE normalization produces plausible garbage.
@@ -124,6 +159,9 @@ class Model:
 
         q = apply_rope(q, cos, sin)
         k = apply_rope(k, cos, sin)
+
+        if cache is not None:
+            k, v = cache.write(layer_idx, k, v)  # [B, Hkv, start+T, D]
 
         o = gqa_attention(q, k, v, mask)  # [B,T,Hq,D]
         o = F.linear(o.reshape(B, T, cfg.q_proj_dim), layer.wo)

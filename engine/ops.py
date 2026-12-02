@@ -83,7 +83,8 @@ def rope_cos_sin(
 
     # fp32 throughout: cos/sin of large angles loses precision badly in bf16
     inv_freq = 1.0 / (
-        theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32, device=device) / head_dim)
+        theta
+        ** (torch.arange(0, head_dim, 2, dtype=torch.float32, device=device) / head_dim)
     )
     freqs = torch.einsum("bt,d->btd", positions.to(torch.float32), inv_freq)
     emb = torch.cat((freqs, freqs), dim=-1)  # [B,T,D] -- each frequency twice
@@ -132,10 +133,26 @@ def repeat_kv(x: torch.Tensor, n_rep: int) -> torch.Tensor:
     return x[:, :, None].expand(b, h, n_rep, t, d).reshape(b, h * n_rep, t, d)
 
 
-def causal_mask(t: int, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
-    """[T, T] additive mask: 0 on/below the diagonal, -inf above."""
-    mask = torch.full((t, t), torch.finfo(dtype).min, dtype=dtype, device=device)
-    return torch.triu(mask, diagonal=1)
+def causal_mask(
+    t: int, dtype: torch.dtype, device: torch.device, start: int = 0
+) -> torch.Tensor:
+    """[T, start+T] additive mask.
+
+    Row r (a new token at absolute position start+r) may attend to column c
+    iff c <= start + r.
+
+      start=0, t=512  -> classic lower triangle
+      start=500, t=1  -> one row, everything visible (no mask effect)
+      start=500, t=30 -> a trapezoid
+    """
+
+    total = start + t
+    cols = torch.arange(total, device=device)
+    rows = torch.arange(start, total, device=device)
+    allowed = cols[None, :] <= rows[:, None]
+
+    mask = torch.zeros(t, total, dtype=dtype, device=device)
+    return mask.masked_fill(~allowed, torch.finfo(dtype).min)
 
 
 def gqa_attention(

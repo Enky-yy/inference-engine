@@ -173,6 +173,48 @@ def test_causal_mask_blocks_the_future():
         assert torch.all(mask[i, i + 1 :] < 0)    # future is blocked
 
 
+def test_causal_mask_with_offset_sees_every_cached_token():
+    """A one-token decode after a 5-token prefill needs no masking at all."""
+    mask = causal_mask(1, torch.float32, torch.device("cpu"), start=5)
+    assert mask.shape == (1, 6)
+    assert torch.all(mask == 0)
+
+
+def test_causal_mask_with_offset_is_a_trapezoid():
+    start, t = 4, 3
+    mask = causal_mask(t, torch.float32, torch.device("cpu"), start=start)
+
+    assert mask.shape == (t, start + t)
+    for r in range(t):
+        # row r is absolute position start+r: it sees columns 0..start+r
+        assert torch.all(mask[r, : start + r + 1] == 0)
+        assert torch.all(mask[r, start + r + 1 :] < 0)
+
+
+def test_attention_with_cache_offset_matches_full_causal_attention():
+    """Attending over [prefix + new chunk] == the last rows of a full pass."""
+    B, H, D = 1, 2, 8
+    P, T = 5, 3
+
+    q = torch.randn(B, H, T, D)
+    k = torch.randn(B, H, P + T, D)
+    v = torch.randn(B, H, P + T, D)
+
+    offset = gqa_attention(
+        q, k, v, causal_mask(T, torch.float32, torch.device("cpu"), start=P)
+    )
+
+    # The prefix queries are irrelevant to the last rows, so any values do.
+    q_full = torch.cat([torch.randn(B, H, P, D), q], dim=2)
+    full = gqa_attention(
+        q_full, k, v, causal_mask(P + T, torch.float32, torch.device("cpu"))
+    )
+
+    assert torch.allclose(offset, full[:, P:], atol=1e-6), (
+        (offset - full[:, P:]).abs().max().item()
+    )
+
+
 def test_attention_is_causal():
     """Changing a future token must not change earlier outputs."""
     T, D = 6, 8
