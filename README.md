@@ -17,7 +17,7 @@ python scripts/sample_demo.py models/Qwen3-0.6B  # top-k / top-p on real logits
 python scripts/generate.py models/Qwen3-0.6B "The capital of France is" --seed 0
 python scripts/bench_generate.py models/Qwen3-0.6B # TTFT + decode tok/s
 python scripts/bench_batch.py models/Qwen3-0.6B    # batched decode scaling
-pytest                                           # full test suite (144 tests)
+pytest                                           # full test suite (178 tests)
 ```
 
 ## Why this exists
@@ -41,7 +41,7 @@ design.
 | 3 | KV cache | ✅ |
 | 4 | sampling | ✅ |
 | 5 | generation loop + streaming CLI | ✅ |
-| 6 | static → continuous batching | 🚧 |
+| 6 | static → continuous batching | 🚧 6a + 6b done |
 | 7 | paged KV cache | ⬜ |
 | 8 | int8/int4 quantization | ⬜ |
 | 9 | compile, CUDA graphs, Triton, HTTP API | ⬜ |

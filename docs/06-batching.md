@@ -1,4 +1,4 @@
-# 06 — Batching, part 1: one forward, many sequences
+# 06 — Batching: one forward, many sequences
 
 Stage 6 goal: make the engine serve **N independent requests** instead of one.
 
@@ -8,20 +8,23 @@ stage, and it lands in three parts:
 
 | part | what it adds |
 |---|---|
-| **1 — this file** | a batched forward: slot-addressed cache, per-row positions and masks |
-| 2 | `SequenceState` + static `generate_batch` |
-| 3 | a continuous scheduler: admission, removal, compaction |
+| **1 — batched forward** | a slot-addressed cache, per-row positions and masks |
+| **2 — static batching** | `SequenceState`, `Scheduler`, `generate_batch`; all requests admitted up front |
+| 3 | continuous admission, the end-to-end benchmark, the scoreboard |
 
-Part 1 is pure mechanism. There is no scheduler yet, so the numbers below
-measure the batched forward, not the engine — but they prove that N sequences
-can share one forward pass without seeing each other.
+Parts 1 and 2 are implemented. Part 1 is pure mechanism: N rows share one
+forward without seeing each other. Part 2 wraps that forward in a per-request
+state machine and a scheduler loop — the same loop part 3 drives with arrivals
+that happen mid-flight.
 
 ```bash
-python -m pytest tests/test_batch_cache.py tests/test_batched_forward.py tests/test_ops.py
+python -m pytest tests/test_batch_cache.py tests/test_batched_forward.py \
+                 tests/test_ops.py tests/test_batching.py tests/test_scheduler.py
 ```
 
-**Result:** 36 new tests (144 total). Batched prefill and decode reproduce the
-stage-3 single-sequence logits to `1e-4` in fp32, with identical argmax.
+**Result:** 70 new tests (178 total). Batched prefill and decode reproduce the
+stage-3 single-sequence logits to `1e-4` in fp32, with identical argmax, and
+static batching reproduces stage-5 `generate` id-for-id on every row.
 
 ---
 
@@ -121,7 +124,8 @@ start. New slots all start at 0, so grouped equal-length prefill is the common
 case. If starts differ, the cache refuses loudly instead of writing garbage:
 
 ```python
-if not torch.all(starts == starts[0]):
+row_starts = {self._lengths[r] for r in self._row_list}
+if len(row_starts) != 1:
     raise ValueError("multi-token write needs equal starts per row")
 ```
 
@@ -266,10 +270,33 @@ The reference is always the stage-3 single-sequence path.
 - `batch_size` reflects `rows`, not `num_slots`;
 - mismatched batch and invalid `logits_to_keep` fail loudly.
 
+**Per-request rules** (`tests/test_batching.py`, 13 tests, no model)
+
+- the `accept` truth table: append / stream / feed back for a normal token, EOS,
+  and the length cap;
+- EOS is never appended, streamed, or fed; a flush tail is;
+- `decode_steps` is untouched by `accept` — the scheduler owns it;
+- `queue_s`, `ttft_s`, and `itl_s` arithmetic.
+
+**Schedule shape and the oracle** (`tests/test_scheduler.py`, 21 tests)
+
+- a deterministic fake model pins the exact forward trace: three serial
+  prefills, then one `(3, 1)` decode;
+- `max_batch_size=1` serialises without changing any output;
+- a row that finishes mid-batch leaves `active[i].slot == i`;
+- EOS on one row finishes it at prefill while its neighbours run to the cap;
+- per-request streaming, zero-token requests that skip the model, seeded RNG;
+- validation and public exports;
+- four gated fp32 tests compare `generate_batch` against stage-5 `generate`:
+  ragged prompts, mixed caps with admission across steps, per-request
+  repetition penalty, and an extra stop token at prefill.
+
 ```
-tests/test_batch_cache.py      22 passed
-tests/test_batched_forward.py   7 passed
-full suite                    144 passed
+tests/test_batch_cache.py       24 passed
+tests/test_batched_forward.py    7 passed
+tests/test_batching.py          13 passed
+tests/test_scheduler.py         21 passed
+full suite                     178 passed
 ```
 
 ---
@@ -289,6 +316,11 @@ full suite                    144 passed
 | OOM on batched prefill | `[B, T, V]` logits materialized; use `logits_to_keep=1` |
 | attention is NaN | a row was fully masked |
 | decode is ~20% slower than `KVCache` | `.item()` inside the per-layer write path syncs the GPU |
+| a row's output depends on batch composition | one `Sampler` shared across requests, or history not per request |
+| `IndexError: row index out of range` after a completion | slots renumbered by walking the unfiltered `active` list |
+| slots drift after every step | compaction skipped while `keep != range(len(keep))` |
+| a new row waits a whole step for its second token | admission placed after the decode |
+| decode slows down at long context | compaction copied K/V on a step where nothing finished |
 
 ---
 
@@ -350,13 +382,154 @@ At 512-token prompts the remaining gap to `KVCache` is ~1 ms/step.
 
 ---
 
-## 9. What's next
+## 9. Part 2 — static batching
 
-Part 2 adds `SequenceState` (the stage-5 loop body, per request) and
-`generate_batch` (all requests admitted up front). The gate: for every row,
-static batching must produce the same ids as stage-5 `generate` on that prompt
-alone.
+Part 1 proved that N rows can share a forward. Part 2 decides *which* rows share
+it and what happens to each one's output.
 
-Part 3 adds the continuous scheduler: admit at iteration boundaries, decode all
-active rows, compact finished slots. That is where `BatchKVCache.select` starts
-earning its keep — and where the paged cache becomes obviously necessary.
+The whole design is one sentence:
+
+> **Static batching is a scheduler whose arrivals all happen at step 1.**
+
+So there is one loop. Part 3 adds requests while it runs; it does not rewrite it.
+
+### `SequenceState`
+
+`engine/batching.py` moves stage 5's loop body into a per-request object. The
+fields that matter:
+
+| field | why |
+|---|---|
+| `slot` | cache slot, not list index; the two differ while a step is in flight |
+| `history_ids` | prompt + generated, for the repetition penalty |
+| `next_token` | the token to feed next; `None` means "do not decode this row" |
+| `decode_steps` | decode forwards *this row* participated in |
+| `arrival_at` | first moment the request existed, for queue time and TTFT |
+
+`accept(token, now)` is the only place that decides append / stream / feed back.
+It is stage 5's `generate` body, line for line:
+
+| event | appended | streamed | fed back | `decode_steps` |
+|---|---|---|---|---|
+| normal token | yes | yes | yes | +1 per decode forward |
+| EOS | no | no | no | unchanged |
+| length cap | yes | yes | no | unchanged |
+
+`decode_steps` is incremented by the scheduler, not by `accept`: it counts
+forwards, not tokens. That is what preserves the stage-5 truth table — EOS on
+the first token means 0 decode forwards, and so does a length cap on the first
+token.
+
+### `Scheduler.step()`
+
+Three phases, in this order:
+
+```python
+def step(self):
+    # 1. admit FIFO while there is a free slot
+    while self.pending and self.cache.num_slots < self.max_batch_size:
+        req = self.pending.popleft()
+        self._prefill(req)          # B=1 forward for this prompt
+        if req.finished:
+            done.append(req)        # EOS was the very first token
+        else:
+            self.active.append(req)
+
+    # 2. one decode forward for every active row
+    if self.active:
+        self._decode(self.active)
+
+    # 3. drop finished rows, then renumber slots
+    keep = [r.slot for r in self.active if not r.finished]
+    self.active = [r for r in self.active if not r.finished]
+    if keep != list(range(len(keep))) or len(keep) != self.cache.num_slots:
+        self.cache.select(keep)
+        for i, req in enumerate(self.active):
+            req.slot = i
+```
+
+Admission is deliberately before decode: a row that just prefilled joins the
+same decode, so it never waits a whole step for its second token. Admission is
+one row at a time in 6b; grouped equal-length prefill is a 6c optimization.
+
+The invariant after phase 3:
+
+```python
+active[i].slot == i
+cache.num_slots == len(active)
+```
+
+`BatchKVCache.select(keep)` renumbers slots in `keep` order, and `keep` is built
+from `active` in order, so renumbering the *filtered* list is enough. Getting
+this wrong is subtle: walking the unfiltered list with `enumerate` leaves a
+hole whenever a middle row finishes, and the next `set_rows` points past the
+cache. `test_mid_batch_completion_keeps_slots_compact` is the regression.
+
+### Why each row keeps its own sampler
+
+A single batched `Sampler` call would share one `torch.Generator` and one
+repetition history. Then a request's tokens would depend on which neighbours it
+happened to be batched with. Instead:
+
+```python
+token = req.sampler(logits[i : i + 1], history=self._history(req)).item()
+```
+
+That is one host sync per row per step. If a profile says it matters, collect
+the ids and call `.tolist()` once; correctness does not change.
+
+### `generate_batch`
+
+The wrapper exists so callers do not manage slots:
+
+```python
+results = generate_batch(
+    model, tokenizer, prompts, samplers,
+    configs=None, on_token=None,
+    max_batch_size=None,   # defaults to len(prompts)
+    max_seq_len=None,      # defaults to max(prompt + new tokens)
+)
+```
+
+Results come back in `add()` order, not completion order.
+
+### Timing semantics
+
+- `queue_s = prefill_started_at - arrival_at` — time spent in `pending`. With
+  static arrivals the first row is ~0; later rows include the earlier prefills,
+  because 6b admits one row at a time.
+- `ttft_s = first_token_at - arrival_at` — includes the queue. For a single
+  request this is identical to stage 5; for row 3 it is the latency the caller
+  actually sees.
+- `itl_s` divides by that row's `decode_steps`, so EOS-at-prefill reports 0.
+
+`max_new_tokens == 0` skips the prefill entirely: stage 5 prefills and throws
+the logits away. The output fields (`token_ids`, `text`, `stop_reason`,
+`decode_steps`) match; `prefill_s` does not. The docstring says so.
+
+### The gate
+
+`tests/test_scheduler.py` loads the fp32 model and compares
+`generate_batch(...)` against stage-5 `generate(...)` row by row: ids, text,
+stop reason, decode-step count. fp32, not bf16, because batched GEMM changes
+bf16 logits by ~0.2 and can flip an argmax.
+
+Cases: ragged prompts; mixed `max_new_tokens`; `max_batch_size=2` so admission
+crosses steps; per-request repetition penalty; and an extra stop token that
+fires at prefill for one row while its neighbours run to the cap.
+
+---
+
+## 10. What's next
+
+Part 3 turns static admission into continuous admission: add a request while
+the loop is running, admit it at the next step boundary, and let it join the
+existing decode batch. The scheduler already has the shape — `pending` is a
+deque and `step()` admits before decoding — so the work is tests that add
+mid-flight, a streaming/end-to-end benchmark (`bench_batch.py --e2e`), and the
+stage-6 scoreboard row.
+
+That is also where `BatchKVCache.select` starts costing real time: one
+compaction per finished request, `O(active × sequence length)` per layer. Stage
+7's paged cache removes that copy.
+

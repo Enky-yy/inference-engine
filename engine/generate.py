@@ -45,6 +45,7 @@ class GenerationResult:
     ttft_s: float
     itl_s: float  # mean inter-token latency over the decode forwards
     decode_steps: int  # decode forwards actually executed
+    queue_s: float = 0.0  # time spent waiting for a slot (stage 6+)
 
     @property
     def new_tokens(self) -> int:
@@ -184,3 +185,4 @@ def generate(
         itl_s=itl_s,
         decode_steps=decode_steps,
     )
+
