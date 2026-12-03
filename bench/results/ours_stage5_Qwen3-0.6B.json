@@ -6,11 +6,11 @@
   "prompt_tokens": 512,
   "new_tokens": 64,
   "sampling": "greedy",
-  "prefill_ms": 98.15237700058788,
-  "ttft_ms": 98.32926300077816,
-  "itl_ms": 14.246957396839179,
-  "decode_tps": 70.19042537614799,
-  "prefill_tps": 5216.379018481982,
+  "prefill_ms": 97.66932000002271,
+  "ttft_ms": 97.76143700003104,
+  "itl_ms": 14.025596746031558,
+  "decode_tps": 71.29821412289947,
+  "prefill_tps": 5242.178403616212,
   "peak_vram_gib": 1.328730583190918,
   "runs": 3
 }

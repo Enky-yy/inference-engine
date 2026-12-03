@@ -157,17 +157,26 @@ def causal_mask(
 
 
 def batched_causal_mask(
-    starts: torch.Tensor, t: int, dtype: torch.dtype, device: torch.device
+    starts: torch.Tensor,
+    t: int,
+    dtype: torch.dtype,
+    device: torch.device,
+    total: int | None = None,
 ) -> torch.Tensor:
     """[B, 1, T, total] additive mask for per-row absolute start positions.
 
     Row b's local token i sits at absolute position starts[b] + i and may
     attend to every cached column c <= starts[b] + i.
 
+    `total` is the number of cached columns.  Pass it from the caller when the
+    maximum start is already known on the host: computing `int(starts.max())`
+    would force a device sync on every forward.
+
     The extra dim-1 axis broadcasts over query heads, so this plugs straight
     into gqa_attention's [B, Hq, T, total] scores.
     """
-    total = int(starts.max().item()) + t
+    if total is None:
+        total = int(starts.max().item()) + t
     pos = starts[:, None] + torch.arange(t, device=device)  # [B, T]
     cols = torch.arange(total, device=device)  # [total]
     allowed = cols[None, None, :] <= pos[:, :, None]  # [B, T, total]

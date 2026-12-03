@@ -91,13 +91,6 @@ class KVCache:
         )
 
 
-def _as_index_tensor(values, device: torch.device) -> torch.Tensor:
-    """Normalize a list/range/tensor of slot indices to a long tensor."""
-    if isinstance(values, torch.Tensor):
-        return values.to(dtype=torch.long, device=device)
-    return torch.as_tensor(list(values), dtype=torch.long, device=device)
-
-
 class BatchKVCache:
     """KV cache for a pool of sequences, addressed by slot.
 
@@ -128,10 +121,15 @@ class BatchKVCache:
         self.dtype = dtype
 
         self.num_slots = 0
+        # `lengths` is the GPU mirror; `_lengths` is the host copy that the hot
+        # path uses so it never calls .item() (which would sync every layer).
         self.lengths = torch.zeros(
             self.max_batch_size, dtype=torch.long, device=self.device
         )
+        self._lengths = [0] * self.max_batch_size
+        self._row_list: list[int] = []
         self.rows = torch.empty(0, dtype=torch.long, device=self.device)
+        self._starts = torch.empty(0, dtype=torch.long, device=self.device)
 
         shape = (
             self.max_batch_size,
@@ -157,7 +155,12 @@ class BatchKVCache:
     @property
     def starts(self) -> torch.Tensor:
         """[R] first absolute position of each selected row."""
-        return self.lengths[self.rows]
+        return self._starts
+
+    @property
+    def max_start(self) -> int:
+        """Largest start among the selected rows, as a Python int (no sync)."""
+        return max((self._lengths[r] for r in self._row_list), default=0)
 
     def add_slot(self) -> int:
         if self.num_slots >= self.max_batch_size:
@@ -167,17 +170,29 @@ class BatchKVCache:
 
         slot = self.num_slots
         self.lengths[slot] = 0
+        self._lengths[slot] = 0
         self.num_slots += 1
         return slot
 
     def set_rows(self, rows) -> None:
-        rows = _as_index_tensor(rows, self.device)
-        if rows.numel():  # noqa: SIM102
-            if int(rows.min()) < 0 or int(rows.max()) >= self.num_slots:
+        if isinstance(rows, torch.Tensor):
+            row_list = [int(r) for r in rows.tolist()]
+        else:
+            row_list = [int(r) for r in rows]
+
+        if row_list:
+            if min(row_list) < 0 or max(row_list) >= self.num_slots:
                 raise IndexError(
                     f"row index out of range for {self.num_slots} active slots"
                 )
-        self.rows = rows
+
+        self._row_list = row_list
+        self.rows = torch.tensor(row_list, dtype=torch.long, device=self.device)
+        self._starts = torch.tensor(
+            [self._lengths[r] for r in row_list],
+            dtype=torch.long,
+            device=self.device,
+        )
 
     def write(
         self, layer_idx: int, k: torch.Tensor, v: torch.Tensor
@@ -194,9 +209,9 @@ class BatchKVCache:
         if rows.numel() != k.shape[0]:
             raise ValueError("k/v batch does not match the selected rows")
 
-        start = self.lengths[self.rows]
+        starts = self._starts
         n = k.shape[2]
-        end = int(start.max().item()) + n
+        end = self.max_start + n
         if end > self.max_seq_len:
             raise RuntimeError(
                 f"KV cache overflow: {end} > {self.max_seq_len}. "
@@ -204,17 +219,18 @@ class BatchKVCache:
             )
 
         if n == 1:
-            self.k[layer_idx][rows, :, start] = k[:, :, 0]
-            self.v[layer_idx][rows, :, start] = v[:, :, 0]
+            self.k[layer_idx][rows, :, starts] = k[:, :, 0]
+            self.v[layer_idx][rows, :, starts] = v[:, :, 0]
         else:
             # Prefill: a uniform slice is only valid when all rows agree on
             # the start.  New slots all start at 0, so this is the common case.
-            if not torch.all(start == start[0]):
+            row_starts = {self._lengths[r] for r in self._row_list}
+            if len(row_starts) != 1:
                 raise ValueError(
                     "multi-token write needs equal starts per row; "
                     "prefill rows one at a time when their lengths differ"
                 )
-            s = int(start[0].item())
+            s = row_starts.pop()
             self.k[layer_idx][rows, :, s : s + n] = k
             self.v[layer_idx][rows, :, s : s + n] = v
         return (
@@ -224,6 +240,8 @@ class BatchKVCache:
 
     def advance(self, n: int) -> None:
         self.lengths[self.rows] += n
+        for r in self._row_list:
+            self._lengths[r] += n
 
     def select(self, keep) -> None:
         """Keep only the given slot indices, in order, and renumber 0..n-1.
@@ -231,29 +249,43 @@ class BatchKVCache:
         Only the used prefix of each slot is copied.  The full max_seq_len copy
         is exactly the waste the paged cache in stage 7 removes.
         """
-        keep = _as_index_tensor(keep, self.device)
-        n = keep.numel()
+        if isinstance(keep, torch.Tensor):
+            keep_list = [int(k) for k in keep.tolist()]
+        else:
+            keep_list = [int(k) for k in keep]
+        n = len(keep_list)
         if n == 0:
             self.num_slots = 0
+            self._row_list = []
             self.rows = torch.empty(0, dtype=torch.long, device=self.device)
+            self._starts = torch.empty(0, dtype=torch.long, device=self.device)
             return
-        if int(keep.max()) >= self.num_slots or int(keep.min()) < 0:
+        if max(keep_list) >= self.num_slots or min(keep_list) < 0:
             raise IndexError("cannot keep a slot that is not active")
 
-        max_len = int(self.lengths[keep].max().item())
+        keep_t = torch.tensor(keep_list, dtype=torch.long, device=self.device)
+        max_len = max(self._lengths[k] for k in keep_list)
         if max_len > 0:
             for i in range(len(self.k)):
                 # RHS is advanced indexing -> a fresh copy, so overlap is safe.
-                self.k[i][:n, :, :max_len] = self.k[i][keep, :, :max_len]
-                self.v[i][:n, :, :max_len] = self.v[i][keep, :, :max_len]
-        self.lengths[:n] = self.lengths[keep]
+                self.k[i][:n, :, :max_len] = self.k[i][keep_t, :, :max_len]
+                self.v[i][:n, :, :max_len] = self.v[i][keep_t, :, :max_len]
+        self.lengths[:n] = self.lengths[keep_t]
+        self._lengths[:n] = [self._lengths[k] for k in keep_list]
         self.num_slots = n
+        self._row_list = list(range(n))
         self.rows = torch.arange(n, device=self.device)
+        self._starts = torch.tensor(
+            self._lengths[:n], dtype=torch.long, device=self.device
+        )
 
     def reset(self) -> None:
         self.num_slots = 0
         self.lengths.zero_()
+        self._lengths = [0] * self.max_batch_size
+        self._row_list = []
         self.rows = torch.empty(0, dtype=torch.long, device=self.device)
+        self._starts = torch.empty(0, dtype=torch.long, device=self.device)
 
     @property
     def memory_bytes(self) -> int:

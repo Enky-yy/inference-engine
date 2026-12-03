@@ -1,0 +1,52 @@
+{
+  "model": "Qwen3-0.6B",
+  "stage": "6a",
+  "implementation": "ours",
+  "scope": "batched forward only (no scheduler)",
+  "dtype": "bfloat16",
+  "device": "cuda",
+  "prompt_tokens": 512,
+  "decode_steps": 64,
+  "sampling": "none (fixed token)",
+  "runs": 3,
+  "mem_clock_mhz": 7001,
+  "pstate": "P0",
+  "batches": [
+    {
+      "batch": 1,
+      "prefill_ms": 92.43245100003605,
+      "prefill_tps": 5539.180173852582,
+      "ms_per_step": 15.083916328125113,
+      "aggregate_tps": 66.29578010423087,
+      "speedup": 1.0,
+      "peak_vram_gib": 1.2326788902282715
+    },
+    {
+      "batch": 2,
+      "prefill_ms": 181.3771849999739,
+      "prefill_tps": 5645.693530860275,
+      "ms_per_step": 18.274047234374535,
+      "aggregate_tps": 109.44483038425581,
+      "speedup": 1.6508566640619595,
+      "peak_vram_gib": 1.3445773124694824
+    },
+    {
+      "batch": 4,
+      "prefill_ms": 344.7347420000142,
+      "prefill_tps": 5940.799549585042,
+      "ms_per_step": 24.17630973437568,
+      "aggregate_tps": 165.4512224548688,
+      "speedup": 2.495652395895256,
+      "peak_vram_gib": 1.56953763961792
+    },
+    {
+      "batch": 8,
+      "prefill_ms": 677.5978329999361,
+      "prefill_tps": 6044.883558534619,
+      "ms_per_step": 36.09454143749957,
+      "aggregate_tps": 221.6401616807518,
+      "speedup": 3.3432016537445817,
+      "peak_vram_gib": 2.01802396774292
+    }
+  ]
+}

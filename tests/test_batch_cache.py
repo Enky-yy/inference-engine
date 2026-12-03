@@ -205,6 +205,34 @@ def test_write_rejects_a_batch_mismatch():
         c.write(0, kv(2, 1), kv(2, 1))
 
 
+def test_starts_and_max_start_track_lengths():
+    c = make_cache()
+    c.add_slot()
+    c.add_slot()
+    fill(c, 0, 3)
+    fill(c, 1, 5)
+
+    c.set_rows([0, 1])
+    assert c.starts.tolist() == [3, 5]
+    assert c.max_start == 5
+
+
+def test_decode_write_does_not_sync(monkeypatch):
+    """A .item() here would sync once per layer, ~28 times per forward."""
+    c = make_cache()
+    c.add_slot()
+    c.set_rows([0])
+
+    calls = []
+    original = torch.Tensor.item
+    monkeypatch.setattr(
+        torch.Tensor, "item", lambda self: calls.append(1) or original(self)
+    )
+    c.write(0, kv(1, 1), kv(1, 1))
+
+    assert calls == []
+
+
 def test_group_prefill_requires_equal_starts():
     c = make_cache()
     c.add_slot()

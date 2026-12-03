@@ -16,7 +16,8 @@ python scripts/bench_hf.py models/Qwen3-0.6B     # the scoreboard we must beat
 python scripts/sample_demo.py models/Qwen3-0.6B  # top-k / top-p on real logits
 python scripts/generate.py models/Qwen3-0.6B "The capital of France is" --seed 0
 python scripts/bench_generate.py models/Qwen3-0.6B # TTFT + decode tok/s
-pytest                                           # full test suite (141 tests)
+python scripts/bench_batch.py models/Qwen3-0.6B    # batched decode scaling
+pytest                                           # full test suite (144 tests)
 ```
 
 ## Why this exists
@@ -55,7 +56,7 @@ engine/   config.py loader.py tokenizer.py
           generate.py  (stage 5)
           batching.py scheduler.py paged_cache.py quant.py server.py
 scripts/  download_model.py inspect_model.py bench_hardware.py
-          bench_hf.py bench_ours.py bench_generate.py
+          bench_hf.py bench_ours.py bench_generate.py bench_batch.py
           compare_logits.py sample_demo.py generate.py
 tests/    correctness invariants, per-op and end-to-end validation
 bench/    result JSON/CSV from every stage

@@ -12,14 +12,15 @@ stage, and it lands in three parts:
 | 2 | `SequenceState` + static `generate_batch` |
 | 3 | a continuous scheduler: admission, removal, compaction |
 
-Part 1 is pure mechanism. There is no scheduler and no throughput claim yet —
-just proof that N sequences can share one forward pass without seeing each other.
+Part 1 is pure mechanism. There is no scheduler yet, so the numbers below
+measure the batched forward, not the engine — but they prove that N sequences
+can share one forward pass without seeing each other.
 
 ```bash
 python -m pytest tests/test_batch_cache.py tests/test_batched_forward.py tests/test_ops.py
 ```
 
-**Result:** 33 new tests (141 total). Batched prefill and decode reproduce the
+**Result:** 36 new tests (144 total). Batched prefill and decode reproduce the
 stage-3 single-sequence logits to `1e-4` in fp32, with identical argmax.
 
 ---
@@ -235,7 +236,7 @@ For generation, only the last position predicts the next token.
 
 The reference is always the stage-3 single-sequence path.
 
-**Cache invariants** (`tests/test_batch_cache.py`, 22 tests)
+**Cache invariants** (`tests/test_batch_cache.py`, 24 tests)
 
 - initial state, contiguous slot allocation, overflow, `rows` validation;
 - prefill writes only the selected slot;
@@ -246,9 +247,10 @@ The reference is always the stage-3 single-sequence path.
 - multi-token writes require equal starts;
 - per-row overflow is loud;
 - `select` moves K, V, and `lengths` together, in the given order;
+- a decode write performs no host sync (the `.item()` regression guard);
 - empty selection, reset, `memory_bytes`, `repr`.
 
-**Mask parity** (`tests/test_ops.py`, 4 new tests)
+**Mask parity** (`tests/test_ops.py`, 5 new tests)
 
 - `B=1` equals `causal_mask` for `start=0` and `start>0`;
 - each row allows exactly the expected columns;
@@ -267,7 +269,7 @@ The reference is always the stage-3 single-sequence path.
 ```
 tests/test_batch_cache.py      22 passed
 tests/test_batched_forward.py   7 passed
-full suite                    141 passed
+full suite                    144 passed
 ```
 
 ---
@@ -286,6 +288,7 @@ full suite                    141 passed
 | `batch_size` mismatch error | compared `num_slots` instead of `len(rows)` |
 | OOM on batched prefill | `[B, T, V]` logits materialized; use `logits_to_keep=1` |
 | attention is NaN | a row was fully masked |
+| decode is ~20% slower than `KVCache` | `.item()` inside the per-layer write path syncs the GPU |
 
 ---
 
@@ -294,21 +297,56 @@ full suite                    141 passed
 No end-to-end number yet: with no scheduler, any batch benchmark measures the
 forward pass, not the engine. That comparison lands in part 3.
 
-A 50-step ad-hoc decode microbenchmark (128-token prompts, bf16, fixed token,
-`logits_to_keep=1`) gave this scaling:
+`scripts/bench_batch.py` isolates the mechanism: 512-token prompts, bf16, a
+fixed decode token (no sampling), 1 warmup + 3 measured runs, median. At a
+healthy memory clock (7001 MHz, P0):
 
-| batch | aggregate tok/s | vs B=1 |
-|---|---|---|
-| 1 | 11.1 | 1.00× |
-| 2 | 19.8 | 1.78× |
-| 4 | 33.5 | 3.01× |
-| 8 | 51.8 | 4.66× |
+| batch | ms/step | aggregate tok/s | vs B=1 | peak VRAM |
+|---|---|---|---|---|
+| 1 | 15.08 | 66.3 | 1.00× | 1.23 GiB |
+| 2 | 18.27 | 109.4 | 1.65× | 1.34 GiB |
+| 4 | 24.18 | 165.5 | 2.50× | 1.57 GiB |
+| 8 | 36.09 | 221.6 | 3.34× | 2.02 GiB |
 
-The absolute numbers are low because the GPU was thermally capped and its
-memory clock was pinned at 810 MHz during the run — decode is bandwidth-bound,
-so that directly scales tok/s. The **ratios** are the meaningful part: B=4
-nearly quadruples aggregate throughput, and B=8 is still gaining. Re-measure at
-full clocks before putting numbers on the scoreboard.
+Reproduce with:
+
+```bash
+nvidia-smi --query-gpu=clocks.mem,pstate --format=csv,noheader
+python scripts/bench_batch.py models/Qwen3-0.6B --prompt-tokens 512
+```
+
+Two things worth noticing:
+
+- **The scaling is sub-linear at long context.** B=4 reaches 2.5×, not 4×,
+  because attention work and the per-row KV read grow with context while the
+  weight read is shared. At 128-token prompts the same run reaches 3.5×.
+- **B=1 is ~7% slower than `KVCache`** (15.1 ms vs 14.0 ms for stage 5). That is
+  the price of slot indirection: a per-row scatter instead of a contiguous
+  slice. It is small, and it disappears as a fraction as the batch grows.
+
+### The first version was 23% slower
+
+The initial `BatchKVCache.write` computed `end = int(starts.max().item())`
+inside the per-layer write, and `batched_causal_mask` called `.item()` again.
+That is **29 host syncs per decode forward** (28 layers + the mask): the GPU is
+barriered after every layer, so launches never overlap.
+
+Measured at B=1, 512 tokens:
+
+| version | ms/step |
+|---|---|
+| `KVCache` (stage 3) | 11.9 |
+| `BatchKVCache`, `.item()` per layer | 14.7 |
+| `BatchKVCache`, host length mirror | 12.4 |
+
+The fix is to keep a Python `_lengths` mirror next to the GPU tensor. Slicing,
+overflow checks, and the mask width use the host copy; the GPU tensor is only
+for indexing and introspection. `batched_causal_mask(..., total=...)` accepts
+the width from the caller so it never syncs. `tests/test_batch_cache.py::
+test_decode_write_does_not_sync` pins this: it monkeypatches `.item()` and
+asserts a decode write calls it zero times.
+
+At 512-token prompts the remaining gap to `KVCache` is ~1 ms/step.
 
 ---
 

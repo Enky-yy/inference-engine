@@ -105,7 +105,9 @@ class Model:
             position_ids, cfg.head_dim, cfg.rope_theta, dtype=h.dtype
         )
         if batched:
-            mask = batched_causal_mask(starts, T, h.dtype, device)
+            mask = batched_causal_mask(
+                starts, T, h.dtype, device, total=cache.max_start + T
+            )
         else:
             mask = causal_mask(T, h.dtype, device, start=start)
 

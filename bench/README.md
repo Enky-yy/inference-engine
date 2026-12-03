@@ -24,7 +24,8 @@ is `bandwidth / weight_bytes` (161 tok/s for Qwen3-0.6B in bf16 on this GPU).
 | 0 — HF baseline | **80.0** | 70.5 ms | 1.38 GiB | reference oracle; 50% of the 161 tok/s roofline |
 | 2 — naive forward | **9.3** | 100 ms | 1.42 GiB | no cache; prefill 5112 tok/s; 8.6× slower decode than HF |
 | 3 — KV cache | **71.6** | 98 ms | 1.33 GiB | 7.7× faster than stage 2; 90% of HF's decode |
-| 5 — generate loop | **70.2** | 98.3 ms | 1.33 GiB | greedy; EOS + streaming; 98% of stage 3, 88% of HF |
+| 5 — generate loop | **71.1** | 97.7 ms | 1.33 GiB | greedy; EOS + streaming; 99% of stage 3, 89% of HF |
+| 6a — batched forward | **165.5 agg (B=4)** | 92.4 ms | 1.57 GiB | B=4 2.50×, B=8 3.34×; forward only, scheduler next |
 | 6 — batching | _tbd_ | _tbd_ | _tbd_ | aggregate tok/s |
 | 8 — int4 | _tbd_ | _tbd_ | _tbd_ | quality delta too |
 | 9 — compile/graphs | _tbd_ | _tbd_ | _tbd_ | |
@@ -46,4 +47,6 @@ python scripts/bench_ours.py models/Qwen3-0.6B --cache     # stage 3, KV cache
 python scripts/bench_generate.py models/Qwen3-0.6B         # stage 5, end to end (greedy)
 python scripts/bench_generate.py models/Qwen3-0.6B \
     --temperature 0.6 --top-k 20 --top-p 0.95 --seed 0      # stage 5, nucleus sampling
+python scripts/bench_batch.py models/Qwen3-0.6B             # stage 6a, batched decode scaling
+python scripts/bench_batch.py models/Qwen3-0.6B --prompt-tokens 512 --batch-sizes 1 2 4 8
 ```

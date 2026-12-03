@@ -229,6 +229,16 @@ def test_batched_mask_uses_each_rows_start():
     ]
 
 
+def test_batched_mask_accepts_a_host_total():
+    """Passing `total` avoids a device sync and must not change the mask."""
+    starts = torch.tensor([0, 3])
+    computed = batched_causal_mask(starts, 2, torch.float32, torch.device("cpu"))
+    explicit = batched_causal_mask(
+        starts, 2, torch.float32, torch.device("cpu"), total=5
+    )
+    assert torch.equal(computed, explicit)
+
+
 def test_batched_mask_never_blocks_an_entire_row():
     """Every row must keep at least its own position visible, or softmax is NaN."""
     starts = torch.tensor([0, 5, 11])
