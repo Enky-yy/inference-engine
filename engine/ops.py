@@ -18,13 +18,14 @@ import torch
 import torch.nn.functional as F
 
 __all__ = [
+    "apply_rope",
+    "batched_causal_mask",
+    "causal_mask",
+    "gqa_attention",
+    "repeat_kv",
     "rms_norm",
     "rope_cos_sin",
     "rotate_half",
-    "apply_rope",
-    "repeat_kv",
-    "causal_mask",
-    "gqa_attention",
     "swiglu",
 ]
 
@@ -153,6 +154,26 @@ def causal_mask(
 
     mask = torch.zeros(t, total, dtype=dtype, device=device)
     return mask.masked_fill(~allowed, torch.finfo(dtype).min)
+
+
+def batched_causal_mask(
+    starts: torch.Tensor, t: int, dtype: torch.dtype, device: torch.device
+) -> torch.Tensor:
+    """[B, 1, T, total] additive mask for per-row absolute start positions.
+
+    Row b's local token i sits at absolute position starts[b] + i and may
+    attend to every cached column c <= starts[b] + i.
+
+    The extra dim-1 axis broadcasts over query heads, so this plugs straight
+    into gqa_attention's [B, Hq, T, total] scores.
+    """
+    total = int(starts.max().item()) + t
+    pos = starts[:, None] + torch.arange(t, device=device)  # [B, T]
+    cols = torch.arange(total, device=device)  # [total]
+    allowed = cols[None, None, :] <= pos[:, :, None]  # [B, T, total]
+
+    mask = torch.zeros(len(starts), 1, t, total, dtype=dtype, device=device)
+    return mask.masked_fill(~allowed[:, None], torch.finfo(dtype).min)
 
 
 def gqa_attention(

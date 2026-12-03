@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from engine.ops import (
     apply_rope,
+    batched_causal_mask,
     causal_mask,
     gqa_attention,
     repeat_kv,
@@ -189,6 +190,53 @@ def test_causal_mask_with_offset_is_a_trapezoid():
         # row r is absolute position start+r: it sees columns 0..start+r
         assert torch.all(mask[r, : start + r + 1] == 0)
         assert torch.all(mask[r, start + r + 1 :] < 0)
+
+
+# ------------------------------------------------------- batched causal mask
+
+
+def test_batched_mask_matches_causal_mask_for_one_row():
+    """B=1 must be byte-identical to the single-sequence mask."""
+    starts = torch.tensor([7])
+    got = batched_causal_mask(starts, 4, torch.float32, torch.device("cpu"))
+    ref = causal_mask(4, torch.float32, torch.device("cpu"), start=7)
+
+    assert got.shape == (1, 1, 4, 11)
+    assert torch.equal(got[0, 0], ref)
+
+
+def test_batched_mask_matches_causal_mask_with_zero_start():
+    starts = torch.tensor([0])
+    got = batched_causal_mask(starts, 5, torch.float32, torch.device("cpu"))
+    ref = causal_mask(5, torch.float32, torch.device("cpu"))
+
+    assert torch.equal(got[0, 0], ref)
+
+
+def test_batched_mask_uses_each_rows_start():
+    starts = torch.tensor([0, 3])
+    mask = batched_causal_mask(starts, 2, torch.float32, torch.device("cpu"))
+    allowed = mask[:, 0] == 0  # 0 = visible, finfo.min = masked
+
+    assert mask.shape == (2, 1, 2, 5)
+    assert allowed[0].tolist() == [
+        [True, False, False, False, False],
+        [True, True, False, False, False],
+    ]
+    assert allowed[1].tolist() == [
+        [True, True, True, True, False],
+        [True, True, True, True, True],
+    ]
+
+
+def test_batched_mask_never_blocks_an_entire_row():
+    """Every row must keep at least its own position visible, or softmax is NaN."""
+    starts = torch.tensor([0, 5, 11])
+    mask = batched_causal_mask(starts, 3, torch.float32, torch.device("cpu"))
+
+    for b in range(3):
+        for i in range(3):
+            assert (mask[b, 0, i] == 0).any()
 
 
 def test_attention_with_cache_offset_matches_full_causal_attention():

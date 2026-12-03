@@ -4,7 +4,7 @@ Stage 0-5: configuration, checkpoint loading, tokenization, forward pass,
 optional preallocated KV cache, sampling, and the generation loop.
 """
 
-from .cache import KVCache
+from .cache import BatchKVCache, KVCache
 from .config import ModelConfig
 from .generate import GenerationConfig, GenerationResult, generate
 from .loader import ModelWeights, load_weights
@@ -18,6 +18,7 @@ __all__ = [
     "load_weights",
     "Model",
     "KVCache",
+    "BatchKVCache",
     "Sampler",
     "SamplingParams",
     "GenerationConfig",

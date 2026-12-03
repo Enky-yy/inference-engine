@@ -16,9 +16,17 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
-from .cache import KVCache
+from .cache import BatchKVCache, KVCache
 from .loader import LayerWeights, ModelWeights
-from .ops import apply_rope, causal_mask, gqa_attention, rms_norm, rope_cos_sin, swiglu
+from .ops import (
+    apply_rope,
+    batched_causal_mask,
+    causal_mask,
+    gqa_attention,
+    rms_norm,
+    rope_cos_sin,
+    swiglu,
+)
 
 
 class Model:
@@ -48,8 +56,9 @@ class Model:
         self,
         input_ids: torch.Tensor,
         position_ids: torch.Tensor | None = None,
-        cache: KVCache | None = None,
+        cache: KVCache | BatchKVCache | None = None,
         hidden_states_out: list[torch.Tensor] | None = None,
+        logits_to_keep: int | None = None,
     ) -> torch.Tensor:
         """input_ids: [B, T] int64 -> logits [B, T, vocab].
 
@@ -66,14 +75,22 @@ class Model:
         B, T = input_ids.shape
         device = input_ids.device
 
-        start = cache.length if cache is not None else 0
         if cache is not None and cache.batch_size != B:
             raise ValueError("cache batch size does not match input batch size")
 
+        batched = isinstance(cache, BatchKVCache)
+        if batched:
+            starts = cache.starts
+        else:
+            start = cache.length if cache is not None else 0
+
         if position_ids is None:
-            position_ids = torch.arange(start, start + T, device=device).unsqueeze(
-                0
-            )  # [1, T]
+            if batched:
+                position_ids = starts[:, None] + torch.arange(T, device=device)
+            else:
+                position_ids = torch.arange(start, start + T, device=device).unsqueeze(
+                    0
+                )  # [1, T]
         elif position_ids.dim() == 1:
             position_ids = position_ids.unsqueeze(0)
 
@@ -87,7 +104,10 @@ class Model:
         cos, sin = rope_cos_sin(
             position_ids, cfg.head_dim, cfg.rope_theta, dtype=h.dtype
         )
-        mask = causal_mask(T, h.dtype, device, start=start)
+        if batched:
+            mask = batched_causal_mask(starts, T, h.dtype, device)
+        else:
+            mask = causal_mask(T, h.dtype, device, start=start)
 
         # 2. the layer stack
         for i, layer in enumerate(self.weights.layers):
@@ -104,16 +124,25 @@ class Model:
         h = rms_norm(h, self.weights.ln_final, cfg.rms_norm_eps)
         if hidden_states_out is not None:
             hidden_states_out.append(h)
+        if logits_to_keep is not None:
+            if not 1 <= logits_to_keep <= T:
+                raise ValueError(
+                    f"logits_to_keep must be in [1, {T}], got {logits_to_keep}"
+                )
+            h = h[:, -logits_to_keep:, :]
         return F.linear(h, self.weights.lm_head)
 
     def __call__(
         self,
         input_ids: torch.Tensor,
         position_ids: torch.Tensor | None = None,
-        cache: KVCache | None = None,
+        cache: KVCache | BatchKVCache | None = None,
         hidden_states_out: list[torch.Tensor] | None = None,
+        logits_to_keep: int | None = None,
     ):
-        return self.forward(input_ids, position_ids, cache, hidden_states_out)
+        return self.forward(
+            input_ids, position_ids, cache, hidden_states_out, logits_to_keep
+        )
 
     # ------------------------------------------------------------- internals
 

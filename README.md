@@ -16,7 +16,7 @@ python scripts/bench_hf.py models/Qwen3-0.6B     # the scoreboard we must beat
 python scripts/sample_demo.py models/Qwen3-0.6B  # top-k / top-p on real logits
 python scripts/generate.py models/Qwen3-0.6B "The capital of France is" --seed 0
 python scripts/bench_generate.py models/Qwen3-0.6B # TTFT + decode tok/s
-pytest                                           # full test suite (108 tests)
+pytest                                           # full test suite (141 tests)
 ```
 
 ## Why this exists
@@ -40,7 +40,7 @@ design.
 | 3 | KV cache | ✅ |
 | 4 | sampling | ✅ |
 | 5 | generation loop + streaming CLI | ✅ |
-| 6 | static → continuous batching | ⬜ |
+| 6 | static → continuous batching | 🚧 |
 | 7 | paged KV cache | ⬜ |
 | 8 | int8/int4 quantization | ⬜ |
 | 9 | compile, CUDA graphs, Triton, HTTP API | ⬜ |
@@ -50,7 +50,7 @@ design.
 ```
 docs/     the teaching half — one file per stage
 engine/   config.py loader.py tokenizer.py
-          ops.py model.py cache.py  (stages 2–3)
+          ops.py model.py cache.py  (stages 2–3, 6)
           sampler.py  (stage 4)
           generate.py  (stage 5)
           batching.py scheduler.py paged_cache.py quant.py server.py
